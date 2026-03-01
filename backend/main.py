@@ -1,4 +1,6 @@
 import io
+import json
+import os
 import pandas as pd
 from fastapi import FastAPI, HTTPException, File, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
@@ -16,6 +18,8 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+DB_FILE = os.path.join(os.path.dirname(__file__), "db.json")
 
 # --- Models ---
 class TransactionCreate(BaseModel):
@@ -38,9 +42,40 @@ class AssetCreate(BaseModel):
 class Asset(AssetCreate):
     id: str
 
-# --- In-Memory DB ---
-db_transactions: List[Transaction] = []
-db_assets: List[Asset] = []
+# --- Persistence Layer ---
+def load_db():
+    print(f"Loading DB from {DB_FILE}...")
+    if not os.path.exists(DB_FILE):
+        print("DB file not found, returning empty.")
+        return {"transactions": [], "assets": []}
+    try:
+        with open(DB_FILE, "r") as f:
+            data = json.load(f)
+            print(f"Loaded {len(data.get('transactions', []))} transactions and {len(data.get('assets', []))} assets.")
+            return data
+    except Exception as e:
+        print(f"Error loading DB: {e}")
+        return {"transactions": [], "assets": []}
+
+def save_db(data):
+    print(f"Saving DB to {DB_FILE}...")
+    try:
+        with open(DB_FILE, "w") as f:
+            json.dump(data, f, indent=4)
+        print("DB saved successfully.")
+    except Exception as e:
+        print(f"Error saving DB: {e}")
+
+# Initial Load
+db_data = load_db()
+db_transactions: List[Transaction] = [Transaction(**tx) for tx in db_data.get("transactions", [])]
+db_assets: List[Asset] = [Asset(**a) for a in db_data.get("assets", [])]
+
+def sync_db():
+    save_db({
+        "transactions": [tx.model_dump() for tx in db_transactions],
+        "assets": [a.model_dump() for a in db_assets]
+    })
 
 # --- Endpoints ---
 
@@ -57,6 +92,7 @@ def get_transactions():
 def create_transaction(tx: TransactionCreate):
     new_tx = Transaction(id=str(uuid4()), **tx.model_dump())
     db_transactions.append(new_tx)
+    sync_db()
     return new_tx
 
 @app.delete("/api/transactions/{tx_id}")
@@ -66,6 +102,7 @@ def delete_transaction(tx_id: str):
     db_transactions = [tx for tx in db_transactions if tx.id != tx_id]
     if len(db_transactions) == initial_len:
          raise HTTPException(status_code=404, detail="Transaction not found")
+    sync_db()
     return {"message": "Transaction deleted"}
 
 # Portfolio Assets
@@ -77,6 +114,7 @@ def get_assets():
 def create_asset(asset: AssetCreate):
     new_asset = Asset(id=str(uuid4()), **asset.model_dump())
     db_assets.append(new_asset)
+    sync_db()
     return new_asset
 
 @app.delete("/api/assets/{asset_id}")
@@ -86,6 +124,7 @@ def delete_asset(asset_id: str):
     db_assets = [a for a in db_assets if a.id != asset_id]
     if len(db_assets) == initial_len:
          raise HTTPException(status_code=404, detail="Asset not found")
+    sync_db()
     return {"message": "Asset deleted"}
 
 @app.post("/api/assets/upload")
@@ -121,6 +160,7 @@ async def upload_assets(file: UploadFile = File(...)):
             new_assets.append(new_asset)
         
         db_assets.extend(new_assets)
+        sync_db()
         return {"message": f"Successfully imported {len(new_assets)} assets", "count": len(new_assets)}
         
     except Exception as e:
